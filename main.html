@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Morphing Geometry</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Space+Mono:ital@1&display=swap');
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #0a0a0a;
+    overflow: hidden;
+    height: 100vh;
+    width: 100vw;
+    cursor: none;
+  }
+  canvas { display: block; }
+  #cursor {
+    position: fixed;
+    width: 8px; height: 8px;
+    background: #fff;
+    border-radius: 50%;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+    mix-blend-mode: difference;
+    transition: transform 0.1s;
+    z-index: 10;
+  }
+  .hint {
+    position: fixed;
+    top: 32px; left: 50%;
+    transform: translateX(-50%);
+    color: rgba(255,255,255,0.15);
+    font-family: 'Space Mono', monospace;
+    font-size: 11px;
+    font-style: italic;
+    letter-spacing: 0.2em;
+    pointer-events: none;
+    animation: fade 2s ease 1.5s both;
+  }
+  @keyframes fade {
+    from { opacity: 0; } to { opacity: 1; }
+  }
+</style>
+</head>
+<body>
+<div id="cursor"></div>
+<div class="hint">click to explode</div>
+<canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const cur = document.getElementById('cursor');
+
+let W = canvas.width = window.innerWidth;
+let H = canvas.height = window.innerHeight;
+let mx = W/2, my = H/2;
+let exploding = false, explodeT = 0;
+let t = 0;
+
+window.addEventListener('resize', () => {
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+});
+window.addEventListener('mousemove', e => {
+  mx = e.clientX; my = e.clientY;
+  cur.style.left = mx + 'px';
+  cur.style.top  = my + 'px';
+});
+window.addEventListener('click', () => {
+  exploding = true; explodeT = 0;
+});
+
+// ── 3D projection ─────────────────────────────────────────────────
+function project(x, y, z, fov = 500, cx = W/2, cy = H/2) {
+  const scale = fov / (fov + z);
+  return { x: cx + x * scale, y: cy + y * scale, s: scale };
+}
+
+// ── Build icosahedron vertices ────────────────────────────────────
+const phi = (1 + Math.sqrt(5)) / 2;
+const BASE_VERTS = [
+  [-1,  phi, 0], [ 1,  phi, 0], [-1, -phi,  0], [ 1, -phi,  0],
+  [ 0, -1,  phi], [ 0,  1,  phi], [ 0, -1, -phi], [ 0,  1, -phi],
+  [ phi, 0, -1], [ phi, 0,  1], [-phi, 0, -1], [-phi, 0,  1]
+].map(([x,y,z]) => {
+  const len = Math.sqrt(x*x+y*y+z*z);
+  return [x/len*160, y/len*160, z/len*160];
+});
+
+const FACES = [
+  [0,11,5],[0,5,1],[0,1,7],[0,7,10],[0,10,11],
+  [1,5,9],[5,11,4],[11,10,2],[10,7,6],[7,1,8],
+  [3,9,4],[3,4,2],[3,2,6],[3,6,8],[3,8,9],
+  [4,9,5],[2,4,11],[6,2,10],[8,6,7],[9,8,1]
+];
+
+// Explode particles
+let sparks = [];
+function spawnSparks(verts3d) {
+  sparks = [];
+  verts3d.forEach(([x,y,z]) => {
+    const len = Math.sqrt(x*x+y*y+z*z);
+    for (let i = 0; i < 4; i++) {
+      sparks.push({
+        x, y, z,
+        vx: (x/len) * (2 + Math.random()*3) + (Math.random()-0.5)*2,
+        vy: (y/len) * (2 + Math.random()*3) + (Math.random()-0.5)*2,
+        vz: (z/len) * (2 + Math.random()*3) + (Math.random()-0.5)*2,
+        life: 1,
+        hue: Math.random() * 60 + 10,
+      });
+    }
+  });
+}
+
+// ── Rotation helpers ──────────────────────────────────────────────
+function rotX(pts, a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return pts.map(([x,y,z]) => [x, y*c - z*s, y*s + z*c]);
+}
+function rotY(pts, a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return pts.map(([x,y,z]) => [x*c + z*s, y, -x*s + z*c]);
+}
+function rotZ(pts, a) {
+  const c = Math.cos(a), s = Math.sin(a);
+  return pts.map(([x,y,z]) => [x*c - y*s, x*s + y*c, z]);
+}
+
+// ── Main loop ─────────────────────────────────────────────────────
+function loop() {
+  requestAnimationFrame(loop);
+  t += 0.012;
+
+  // faint trail
+  ctx.fillStyle = 'rgba(10,10,10,0.28)';
+  ctx.fillRect(0, 0, W, H);
+
+  // mouse influence on rotation
+  const dx = (mx / W - 0.5) * 0.6;
+  const dy = (my / H - 0.5) * 0.6;
+
+  // Morph scale — breathes in/out
+  const breathe = 1 + 0.12 * Math.sin(t * 0.7);
+  let verts = BASE_VERTS.map(([x,y,z]) => [x*breathe, y*breathe, z*breathe]);
+
+  // Rotate
+  verts = rotY(verts, t * 0.4 + dx);
+  verts = rotX(verts, t * 0.25 + dy);
+  verts = rotZ(verts, t * 0.15);
+
+  // Handle explode
+  if (exploding) {
+    if (explodeT === 0) spawnSparks(verts);
+    explodeT += 0.03;
+    if (explodeT > 1) { exploding = false; sparks = []; }
+  }
+
+  // ── Draw faces ────────────────────────────────────────────────
+  const projected = verts.map(([x,y,z]) => project(x, y, z));
+
+  // sort faces by avg z (painter's algorithm)
+  const sortedFaces = FACES.map(f => {
+    const z = (verts[f[0]][2] + verts[f[1]][2] + verts[f[2]][2]) / 3;
+    return { f, z };
+  }).sort((a, b) => a.z - b.z);
+
+  sortedFaces.forEach(({ f, z }) => {
+    const [a, b, c] = f;
+    const pa = projected[a], pb = projected[b], pc = projected[c];
+
+    // backface cull
+    const ax = pb.x - pa.x, ay = pb.y - pa.y;
+    const bx = pc.x - pa.x, by = pc.y - pa.y;
+    if (ax * by - ay * bx < 0) return;
+
+    // depth-based hue
+    const depth = (z + 200) / 400; // 0..1
+    const hue = 30 + depth * 220;   // amber → cyan
+    const light = 0.3 + depth * 0.5;
+
+    // explode-fade faces
+    const alpha = exploding ? Math.max(0, 1 - explodeT * 2) : 1;
+
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.lineTo(pc.x, pc.y);
+    ctx.closePath();
+
+    ctx.fillStyle = `hsla(${hue}, 70%, ${light * 100}%, ${0.12 * alpha})`;
+    ctx.fill();
+
+    ctx.strokeStyle = `hsla(${hue}, 90%, 75%, ${0.55 * alpha})`;
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+  });
+
+  // ── Inner wireframe ghost (smaller, counter-rotating) ─────────
+  let inner = BASE_VERTS.map(([x,y,z]) => [x*0.45, y*0.45, z*0.45]);
+  inner = rotY(inner, -t * 0.6 + dx);
+  inner = rotX(inner, -t * 0.35 + dy);
+  const ip = inner.map(([x,y,z]) => project(x, y, z));
+
+  FACES.forEach(([a,b,c]) => {
+    const pa = ip[a], pb = ip[b], pc = ip[c];
+    const ax = pb.x - pa.x, ay = pb.y - pa.y;
+    const bx = pc.x - pa.x, by = pc.y - pa.y;
+    if (ax * by - ay * bx < 0) return;
+    const alpha = exploding ? Math.max(0, 1 - explodeT * 2) : 1;
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.lineTo(pc.x, pc.y);
+    ctx.closePath();
+    ctx.strokeStyle = `rgba(255,255,255,${0.08 * alpha})`;
+    ctx.lineWidth = 0.5;
+    ctx.stroke();
+  });
+
+  // ── Vertex dots ───────────────────────────────────────────────
+  const alpha0 = exploding ? Math.max(0, 1 - explodeT * 2) : 1;
+  projected.forEach(({ x, y, s }, i) => {
+    const hue = 30 + ((i / 12) * 220);
+    ctx.beginPath();
+    ctx.arc(x, y, s * 4, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${hue}, 100%, 80%, ${0.9 * alpha0})`;
+    ctx.fill();
+    // glow
+    const g = ctx.createRadialGradient(x, y, 0, x, y, s * 14);
+    g.addColorStop(0, `hsla(${hue}, 100%, 80%, 0.25)`);
+    g.addColorStop(1, 'transparent');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, s * 14, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // ── Sparks ────────────────────────────────────────────────────
+  if (exploding) {
+    sparks.forEach(sp => {
+      sp.x += sp.vx; sp.y += sp.vy; sp.z += sp.vz;
+      sp.vy += 0.04;
+      sp.life = Math.max(0, 1 - explodeT);
+      const p = project(sp.x, sp.y, sp.z);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.s * 3 * sp.life, 0, Math.PI * 2);
+      ctx.fillStyle = `hsla(${sp.hue}, 100%, 70%, ${sp.life})`;
+      ctx.fill();
+    });
+  }
+
+  // ── Subtle center glow ────────────────────────────────────────
+  const g = ctx.createRadialGradient(W/2, H/2, 0, W/2, H/2, 200);
+  g.addColorStop(0,   'rgba(255,160,40,0.04)');
+  g.addColorStop(0.5, 'rgba(80,200,255,0.02)');
+  g.addColorStop(1,   'transparent');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, H);
+}
+
+loop();
+</script>
+</body>
+</html>
